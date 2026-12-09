@@ -12,6 +12,7 @@ cleanup() {
         
         # 1. Try standard bench clear-cache first
         if ! bench --site "$SITE_NAME" clear-cache; then
+             bench --site "$SITE_NAME" clear-website-cache || true
             echo "⚠ Warning: 'bench clear-cache' failed (likely due to broken app code)."
             echo "Attempting to flush Redis cache directly as a fallback..."
             
@@ -75,22 +76,36 @@ ENCRYPTION_KEY=$(cat /tmp/site-secrets/encryption_key 2>/dev/null || echo "")
 
 # Sync assets from the image cache to the Persistent Volume BEFORE migration/initialization
 # This guarantees that even if database migration fails, assets are present for the web service
-if [ -d "/home/frappe/assets_cache" ]; then
-    echo "Syncing pre-built assets from image to PVC..."
-    mkdir -p sites/assets
-    # Use -R to copy recursively. We want to overwrite old assets with new ones from the image.
-    cp -R /home/frappe/assets_cache/* sites/assets/ || echo "Warning: Failed to sync assets"
-fi
+# Synchronize shared bench assets and common_site_config safely using a lock file on the shared PVC
+mkdir -p sites/assets
+(
+    flock -w 120 200 || { echo "ERROR: Timed out waiting for asset sync lock"; exit 1; }
 
-# Create or update common_site_config.json BEFORE migration/initialization
-echo "Creating common_site_config.json..."
-cat > sites/common_site_config.json <<EOF
+    if [ -d "/home/frappe/assets_cache" ]; then
+        echo "Syncing pre-built assets from image to PVC atomically..."
+        rm -rf sites/assets_staging
+        mkdir -p sites/assets_staging
+        # -RL dereferences symlinks into real files so Nginx can always serve them
+        cp -RL /home/frappe/assets_cache/* sites/assets_staging/
+
+        # Copy bundle folders first, then atomically swap assets.json last
+        find sites/assets_staging -mindepth 1 -maxdepth 1 ! -name "assets.json" ! -name "assets-rtl.json" -exec cp -rf {} sites/assets/ \;
+        [ -f sites/assets_staging/assets.json ] && mv -f sites/assets_staging/assets.json sites/assets/assets.json
+        [ -f sites/assets_staging/assets-rtl.json ] && mv -f sites/assets_staging/assets-rtl.json sites/assets/assets-rtl.json
+        rm -rf sites/assets_staging
+        echo "✓ Assets synced cleanly."
+    fi
+
+    echo "Creating common_site_config.json..."
+    cat > sites/common_site_config.json.tmp <<EOF
 {
   "redis_cache": "redis://${REDIS_CACHE_ADDRESS}",
   "redis_queue": "redis://${REDIS_QUEUE_ADDRESS}",
   "socketio_port": 9000
 }
 EOF
+    mv -f sites/common_site_config.json.tmp sites/common_site_config.json
+) 200>/home/frappe/frappe-bench/sites/.bench_sync.lock
 
 # Centralized function to intelligently merge site_config.json without destroying existing keys
 update_site_config_json() {

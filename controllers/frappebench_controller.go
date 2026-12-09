@@ -484,9 +484,22 @@ func (r *FrappeBenchReconciler) ensureBenchInitialized(ctx context.Context, benc
 	job := &batchv1.Job{}
 	expectedImage := r.getBenchImage(ctx, bench)
 
-	// Check if already initialized with the correct image
+// Check if already initialized with the correct image
 	if bench.Status.InitializedImage == expectedImage {
 		return true, nil
+	}
+
+	// If the bench was previously Ready on an older image, mark it Upgrading
+	// so FrappeSite controllers wait until asset sync and rollouts complete.
+	if bench.Status.Phase == "Ready" {
+		bench.Status.Phase = "Upgrading"
+		r.setCondition(bench, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "Upgrading",
+			Message: fmt.Sprintf("Upgrading bench image to %s", expectedImage),
+		})
+		_ = r.updateStatus(ctx, bench)
 	}
 
 	err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: bench.Namespace}, job)
