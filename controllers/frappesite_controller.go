@@ -190,13 +190,13 @@ func (r *FrappeSiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: backoff.ExponentialBackoff(30*time.Second, attempt, requeueBackoffMax)}, nil
 	}
 
-	if bench.Status.Phase != "Ready" {
+	if bench.Status.Phase != "Ready" || (bench.Spec.ImageConfig != nil && bench.Status.InitializedImage == "") {
 		site.Status.Phase = vyogotechv1.FrappeSitePhasePending
 		r.setCondition(site, metav1.Condition{
 			Type:    "BenchReady",
 			Status:  metav1.ConditionFalse,
 			Reason:  "BenchNotReady",
-			Message: fmt.Sprintf("Bench %s is not ready", bench.Name),
+			Message: fmt.Sprintf("Bench %s is not ready (phase: %s)", bench.Name, bench.Status.Phase),
 		})
 		_ = r.updateStatus(ctx, site)
 		attempt := r.getRequeueAttempt(site)
