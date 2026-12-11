@@ -64,7 +64,14 @@ EOF
         cp -RL /home/frappe/assets_cache/* sites/assets_staging/ 2>/dev/null || true
 
         # Copy bundle folders first, then atomically swap assets.json last
-        find sites/assets_staging -mindepth 1 -maxdepth 1 ! -name "assets.json" ! -name "assets-rtl.json" -exec cp -rf {} sites/assets/ \;
+        # Copy bundle folders first (replacing any legacy symlinks at destination), then atomically swap assets.json last
+        for item in sites/assets_staging/*; do
+            [ -e "$item" ] || continue
+            name=$(basename "$item")
+            [ "$name" = "assets.json" ] || [ "$name" = "assets-rtl.json" ] && continue
+            [ -L "sites/assets/$name" ] && rm -f "sites/assets/$name"
+            cp -rf "$item" sites/assets/
+        done        
         [ -f sites/assets_staging/assets.json ] && mv -f sites/assets_staging/assets.json sites/assets/assets.json
         [ -f sites/assets_staging/assets-rtl.json ] && mv -f sites/assets_staging/assets-rtl.json sites/assets/assets-rtl.json
         rm -rf sites/assets_staging
