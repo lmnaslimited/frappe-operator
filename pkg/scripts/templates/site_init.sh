@@ -86,13 +86,22 @@ mkdir -p sites/assets
         rm -rf sites/assets_staging
         mkdir -p sites/assets_staging
         # -RL dereferences symlinks into real files so Nginx can always serve them
-        cp -RL /home/frappe/assets_cache/* sites/assets_staging/
+        cp -RL /home/frappe/assets_cache/* sites/assets_staging/ 2>/dev/null || true
 
         # Copy bundle folders first, then atomically swap assets.json last
         find sites/assets_staging -mindepth 1 -maxdepth 1 ! -name "assets.json" ! -name "assets-rtl.json" -exec cp -rf {} sites/assets/ \;
         [ -f sites/assets_staging/assets.json ] && mv -f sites/assets_staging/assets.json sites/assets/assets.json
         [ -f sites/assets_staging/assets-rtl.json ] && mv -f sites/assets_staging/assets-rtl.json sites/assets/assets-rtl.json
         rm -rf sites/assets_staging
+        # Prune dangling symlinks left by uninstalled apps (e.g. brandkit)
+        find sites/assets -xtype l -delete
+
+        # Clear cached asset manifests in Redis so Gunicorn loads the new assets.json immediately
+        if [ -n "$REDIS_CACHE_ADDRESS" ]; then
+            REDIS_HOST="${REDIS_CACHE_ADDRESS%%:*}"
+            REDIS_PORT="${REDIS_CACHE_ADDRESS##*:}"
+            redis-cli -h "$REDIS_HOST" -p "${REDIS_PORT:-6379}" DEL assets_json assets_rtl_json 2>/dev/null || true
+        fi
         echo "✓ Assets synced cleanly."
     fi
 
